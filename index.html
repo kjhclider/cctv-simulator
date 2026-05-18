@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🚨 서울시 CCTV 최적 설치 시뮬레이터</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="text/javascript" src="//dapi.kakao.com/v2/maps/sdk.js?appkey=c497dc05fc18f2e17e17cbc34ea27080"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+</head>
+<body class="bg-gray-100 h-screen flex">
+
+    <div class="w-80 bg-white shadow-xl flex flex-col z-10 relative p-6 overflow-y-auto">
+        <h1 class="text-xl font-bold text-blue-600 mb-6">CCTV 최적화 시뮬레이터</h1>
+        
+        <div id="loading" class="mb-4 p-3 bg-yellow-100 text-yellow-800 rounded text-sm font-bold">
+            ⏳ CCTV 기본 데이터 로딩 중...
+        </div>
+
+        <div class="mb-4 p-3 bg-blue-50 rounded-lg border border-blue-200">
+            <label class="block text-xs font-bold text-blue-700 mb-1">🗣️ 신문고 민원 데이터 (.csv)</label>
+            <input type="file" id="complaintFile" accept=".csv" class="w-full text-xs text-gray-500 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-blue-100 file:text-blue-700 hover:file:bg-blue-200">
+        </div>
+
+        <div class="mb-4 p-3 bg-purple-50 rounded-lg border border-purple-200">
+            <label class="block text-xs font-bold text-purple-700 mb-1">🚔 불법주정차 단속 데이터 (.csv)</label>
+            <input type="file" id="enforceFile" accept=".csv" class="w-full text-xs text-gray-500 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-purple-100 file:text-purple-700 hover:file:bg-purple-200">
+        </div>
+        <hr class="mb-4">
+
+        <div class="mb-4">
+            <label class="block text-sm font-semibold text-gray-700">🗣️ 신문고 신고 가중치</label>
+            <input type="number" id="weightComplaint" value="2.0" step="0.5" class="w-full border p-2 rounded mt-1">
+        </div>
+        <div class="mb-4">
+            <label class="block text-sm font-semibold text-gray-700">🚔 불법주정차 단속 가중치</label>
+            <input type="number" id="weightEnforce" value="1.0" step="0.5" class="w-full border p-2 rounded mt-1">
+        </div>
+        <div class="mb-6">
+            <label class="block text-sm font-semibold text-gray-700">💰 신규 설치 예산 (대수)</label>
+            <input type="number" id="budget" value="5" class="w-full border p-2 rounded mt-1">
+        </div>
+
+        <button onclick="runSimulation()" id="runBtn" disabled class="w-full bg-gray-400 text-white font-bold py-3 rounded-lg shadow transition cursor-not-allowed">
+            CSV 파일을 선택해주세요
+        </button>
+    </div>
+
+    <div id="map" class="flex-1 bg-gray-200"></div>
+
+    <script>
+        let complaints = [];
+        let enforcements = [];
+        let existingCCTVs = [];
+        let map;
+        let drawnMarkers = [];
+
+        function getDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371e3; 
+            const p1 = lat1 * Math.PI/180;
+            const p2 = lat2 * Math.PI/180;
+            const dp = (lat2-lat1) * Math.PI/180;
+            const dl = (lon2-lon1) * Math.PI/180;
+            const a = Math.sin(dp/2) * Math.sin(dp/2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl/2) * Math.sin(dl/2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        }
+
+        window.onload = async function() {
+            try {
+                const container = document.getElementById('map');
+                const options = { center: new kakao.maps.LatLng(37.5665, 126.9780), level: 6 };
+                map = new kakao.maps.Map(container, options);
+                await loadCCTVData();
+            } catch (error) {
+                console.error("지도 초기화 실패:", error);
+            }
+        };
+
+        // 기존 CCTV API 데이터만 먼저 가져옵니다.
+        async function loadCCTVData() {
+            try {
+                const cctvUrl = 'https://openapi.seoul.go.kr:8088/666a755744616e643130394649646853/xml/TbOpendataFixedcctv/1/1000/';
+                const cctvRes = await fetch(cctvUrl);
+                const cctvText = await cctvRes.text();
+                const parser = new DOMParser();
+                const xmlDoc = parser.parseFromString(cctvText, "text/xml");
+                const rows = xmlDoc.getElementsByTagName("row");
+                for(let i=0; i<rows.length; i++) {
+                    existingCCTVs.push({
+                        lat: parseFloat(rows[i].getElementsByTagName("LAT")[0].textContent),
+                        lng: parseFloat(rows[i].getElementsByTagName("LOT")[0].textContent)
+                    });
+                }
+                
+                // 파일 업로드 안내로 변경
+                const loadingDiv = document.getElementById('loading');
+                loadingDiv.className = "mb-4 p-3 bg-green-100 text-green-800 rounded text-sm font-bold";
+                loadingDiv.innerText = "📂 분석할 두 CSV 파일을 선택해 주세요.";
+            } catch (error) {
+                console.error("CCTV 로딩 에러:", error);
+                document.getElementById('loading').innerText = "❌ CCTV API 로드 실패";
+            }
+        }
+
+        // [변경] 파일 선택 시 브라우저가 실시간으로 파일 읽기
+        document.getElementById('complaintFile').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            Papa.parse(file, {
+                header: true,
+                complete: function(results) {
+                    complaints = results.data.filter(row => row['위도'] && row['경도']).map(row => ({
+                        lat: parseFloat(row['위도']), lng: parseFloat(row['경度'] || row['경도'])
+                    }));
+                    checkLoadStatus();
+                }
+            });
+        });
+
+        document.getElementById('enforceFile').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            Papa.parse(file, {
+                header: true,
+                complete: function(results) {
+                    enforcements = results.data.filter(row => row['위도'] && row['경도']).map(row => ({
+                        lat: parseFloat(row['위도']), lng: parseFloat(row['경度'] || row['경도'])
+                    }));
+                    checkLoadStatus();
+                }
+            });
+        });
+
+        function checkLoadStatus() {
+            // 두 파일이 모두 브라우저에 업로드되면 버튼 활성화
+            if(complaints.length > 0 && enforcements.length > 0) {
+                document.getElementById('loading').style.display = 'none';
+                const btn = document.getElementById('runBtn');
+                btn.disabled = false;
+                btn.className = "w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg shadow transition";
+                btn.innerText = "🚀 시뮬레이션 실행";
+            }
+        }
+
+        function runSimulation() {
+            const weightC = parseFloat(document.getElementById('weightComplaint').value);
+            const weightE = parseFloat(document.getElementById('weightEnforce').value);
+            const budget = parseInt(document.getElementById('budget').value);
+
+            drawnMarkers.forEach(obj => {
+                obj.marker.setMap(null);
+                if(obj.infowindow) obj.infowindow.close();
+            });
+            drawnMarkers = [];
+
+            const bounds = map.getBounds();
+            const swLatLng = bounds.getSouthWest();
+            const neLatLng = bounds.getNorthEast();
+
+            const GRID_SIZE = 20;
+            const latStep = (neLatLng.getLat() - swLatLng.getLat()) / GRID_SIZE;
+            const lngStep = (neLatLng.getLng() - swLatLng.getLng()) / GRID_SIZE;
+            
+            let candidates = [];
+            for (let i = 0; i <= GRID_SIZE; i++) {
+                for (let j = 0; j <= GRID_SIZE; j++) {
+                    candidates.push({
+                        lat: swLatLng.getLat() + (latStep * i),
+                        lng: swLatLng.getLng() + (lngStep * j),
+                        score: 0
+                    });
+                }
+            }
+
+            const RADIUS = 150; 
+
+            candidates.forEach(candidate => {
+                const isTooCloseToExisting = existingCCTVs.some(cctv => 
+                    getDistance(candidate.lat, candidate.lng, cctv.lat, cctv.lng) < 50
+                );
+                
+                if (isTooCloseToExisting) {
+                    candidate.score = -1;
+                    return;
+                }
+
+                const complaintCount = complaints.filter(c => 
+                    getDistance(candidate.lat, candidate.lng, c.lat, c.lng) < RADIUS
+                ).length;
+
+                const enforceCount = enforcements.filter(e => 
+                    getDistance(candidate.lat, candidate.lng, e.lat, e.lng) < RADIUS
+                ).length;
+
+                candidate.score = (complaintCount * weightC) + (enforceCount * weightE);
+            });
+
+            let sortedCandidates = candidates
+                .filter(c => c.score > 0)
+                .sort((a, b) => b.score - a.score);
+
+            let finalSpots = [];
+            for (let i = 0; i < sortedCandidates.length; i++) {
+                if (finalSpots.length >= budget) break;
+                let cand = sortedCandidates[i];
+                
+                let isTooCloseToNew = finalSpots.some(spot => 
+                    getDistance(cand.lat, cand.lng, spot.lat, spot.lng) < 150
+                );
+
+                if (!isTooCloseToNew) {
+                    finalSpots.push(cand);
+                }
+            }
+
+            if (finalSpots.length === 0) {
+                alert("현재 화면 내에 데이터 점수가 있는 곳이 없습니다. 지도를 데이터가 있는 곳으로 이동해 보세요.");
+                return;
+            }
+
+            finalSpots.forEach((spot, index) => {
+                let position = new kakao.maps.LatLng(spot.lat, spot.lng);
+                let marker = new kakao.maps.Marker({ position: position, map: map });
+
+                let iwContent = `<div style="padding:5px; font-size:13px; font-weight:bold; color:#2563EB; text-align:center;">
+                                    🏆 최적지 ${index + 1}위<br>
+                                    <span style="color:#4B5563; font-size:11px;">점수: ${spot.score.toFixed(1)}점</span>
+                                 </div>`;
+                let infowindow = new kakao.maps.InfoWindow({ content: iwContent, removable: true });
+                infowindow.open(map, marker);
+                drawnMarkers.push({ marker: marker, infowindow: infowindow });
+            });
+
+            alert(`분석 완료! 총 ${finalSpots.length}개의 최적지가 표시되었습니다.`);
+        }
+    </script>
+</body>
+</html>
