@@ -82,19 +82,19 @@
                 await loadCCTVData();
             } catch (error) {
                 console.error("지도 초기화 실패:", error);
-                document.getElementById('loading').innerText = "❌ 지도 로딩 실패";
             }
         };
 
         async function loadCCTVData() {
             try {
-                // 🚨 CORS 에러를 피하기 위해 allorigins 무료 프록시 서비스를 사용합니다!
+                // 1. 더 안정적이고 빠른 corsproxy.io 로 교체
                 const targetUrl = encodeURIComponent('http://openapi.seoul.go.kr:8088/666a755744616e643130394649646853/xml/TbOpendataFixedcctv/1/1000/');
-                const proxyUrl = `https://api.allorigins.win/get?url=${targetUrl}`;
+                const proxyUrl = `https://corsproxy.io/?${targetUrl}`;
                 
                 const cctvRes = await fetch(proxyUrl);
-                const data = await cctvRes.json();
-                const cctvText = data.contents; // 프록시가 대신 받아온 진짜 XML 데이터
+                if (!cctvRes.ok) throw new Error("프록시 서버 응답 오류");
+                
+                const cctvText = await cctvRes.text();
                 
                 const parser = new DOMParser();
                 const xmlDoc = parser.parseFromString(cctvText, "text/xml");
@@ -105,13 +105,19 @@
                         lng: parseFloat(rows[i].getElementsByTagName("LOT")[0].textContent)
                     });
                 }
-                const loadingDiv = document.getElementById('loading');
-                loadingDiv.className = "mb-4 p-3 bg-green-100 text-green-800 rounded text-sm font-bold";
-                loadingDiv.innerText = "📂 분석할 두 CSV 파일을 선택해 주세요.";
+                showReadyMessage();
             } catch (error) {
                 console.error("CCTV 로딩 에러:", error);
-                document.getElementById('loading').innerText = "❌ CCTV 데이터 로드 실패 (프록시 에러)";
+                // 2. 🚨 프록시가 또 터져도 멈추지 않게 안전장치 추가!
+                alert("기존 CCTV 공공데이터를 불러오는 데 실패했습니다 (외부 서버 문제).\n하지만 걱정 마세요! 기존 CCTV 데이터를 제외하고 민원/단속 데이터만으로 분석을 진행할 수 있도록 준비합니다.");
+                showReadyMessage();
             }
+        }
+
+        function showReadyMessage() {
+            const loadingDiv = document.getElementById('loading');
+            loadingDiv.className = "mb-4 p-3 bg-green-100 text-green-800 rounded text-sm font-bold";
+            loadingDiv.innerText = "📂 분석할 두 CSV 파일을 선택해 주세요.";
         }
 
         document.getElementById('complaintFile').addEventListener('change', function(e) {
