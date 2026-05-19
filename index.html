@@ -6,13 +6,18 @@
     <title>🚨 서울시 CCTV 최적 설치 시뮬레이터</title>
     <script src="https://cdn.tailwindcss.com"></script>
     
-    <script type="text/javascript" src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=86421de101d74bfb782a2b8476e99101"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <style>
+        /* 지도가 왼쪽 메뉴판 위로 올라오지 않게 설정 */
+        .leaflet-container { z-index: 0 !important; }
+    </style>
 </head>
 <body class="bg-gray-100 h-screen flex">
 
-    <div class="w-80 bg-white shadow-xl flex flex-col z-10 relative p-6 overflow-y-auto">
+    <div class="w-80 bg-white shadow-xl flex flex-col z-10 relative p-6 overflow-y-auto border-r border-gray-200">
         <h1 class="text-xl font-bold text-blue-600 mb-6">CCTV 최적화 시뮬레이터</h1>
         
         <div id="loading" class="mb-4 p-3 bg-yellow-100 text-yellow-800 rounded text-sm font-bold">
@@ -57,6 +62,7 @@
         let map;
         let drawnMarkers = [];
 
+        // 두 좌표 간의 거리 계산 함수 (하버사인 공식)
         function getDistance(lat1, lon1, lat2, lon2) {
             const R = 6371e3; 
             const p1 = lat1 * Math.PI/180;
@@ -69,13 +75,19 @@
 
         window.onload = async function() {
             try {
-                const container = document.getElementById('map');
-                const options = { center: new kakao.maps.LatLng(37.5665, 126.9780), level: 6 };
-                map = new kakao.maps.Map(container, options);
+                // 오픈소스 지도(Leaflet) 초기화 (서울시 중심)
+                map = L.map('map').setView([37.5665, 126.9780], 12);
+                
+                // 오픈스트리트맵 타일(지도 이미지) 불러오기
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    maxZoom: 19,
+                    attribution: '© OpenStreetMap'
+                }).addTo(map);
+
                 await loadCCTVData();
             } catch (error) {
                 console.error("지도 초기화 실패:", error);
-                document.getElementById('loading').innerText = "❌ 지도 로딩 실패: API 키를 다시 확인하세요.";
+                document.getElementById('loading').innerText = "❌ 지도 로딩 실패";
             }
         };
 
@@ -98,7 +110,7 @@
                 loadingDiv.innerText = "📂 분석할 두 CSV 파일을 선택해 주세요.";
             } catch (error) {
                 console.error("CCTV 로딩 에러:", error);
-                document.getElementById('loading').innerText = "❌ CCTV 데이터 로드 실패";
+                document.getElementById('loading').innerText = "❌ CCTV 데이터 로드 실패 (CORS 문제일 수 있음)";
             }
         }
 
@@ -142,33 +154,32 @@
 
         function runSimulation() {
             if(!map) {
-                alert("지도가 로드되지 않았습니다. API 키를 확인해주세요.");
+                alert("지도가 로드되지 않았습니다.");
                 return;
             }
             const weightC = parseFloat(document.getElementById('weightComplaint').value);
             const weightE = parseFloat(document.getElementById('weightEnforce').value);
             const budget = parseInt(document.getElementById('budget').value);
 
-            drawnMarkers.forEach(obj => {
-                obj.marker.setMap(null);
-                if(obj.infowindow) obj.infowindow.close();
-            });
+            // 기존 마커 지우기
+            drawnMarkers.forEach(marker => map.removeLayer(marker));
             drawnMarkers = [];
 
+            // 현재 지도 화면 영역 구하기
             const bounds = map.getBounds();
             const swLatLng = bounds.getSouthWest();
             const neLatLng = bounds.getNorthEast();
 
             const GRID_SIZE = 20;
-            const latStep = (neLatLng.getLat() - swLatLng.getLat()) / GRID_SIZE;
-            const lngStep = (neLatLng.getLng() - swLatLng.getLng()) / GRID_SIZE;
+            const latStep = (neLatLng.lat - swLatLng.lat) / GRID_SIZE;
+            const lngStep = (neLatLng.lng - swLatLng.lng) / GRID_SIZE;
             
             let candidates = [];
             for (let i = 0; i <= GRID_SIZE; i++) {
                 for (let j = 0; j <= GRID_SIZE; j++) {
                     candidates.push({
-                        lat: swLatLng.getLat() + (latStep * i),
-                        lng: swLatLng.getLng() + (lngStep * j),
+                        lat: swLatLng.lat + (latStep * i),
+                        lng: swLatLng.lng + (lngStep * j),
                         score: 0
                     });
                 }
@@ -220,17 +231,19 @@
                 return;
             }
 
+            // 최적지 마커 표시하기
             finalSpots.forEach((spot, index) => {
-                let position = new kakao.maps.LatLng(spot.lat, spot.lng);
-                let marker = new kakao.maps.Marker({ position: position, map: map });
-
                 let iwContent = `<div style="padding:5px; font-size:13px; font-weight:bold; color:#2563EB; text-align:center;">
                                     🏆 최적지 ${index + 1}위<br>
                                     <span style="color:#4B5563; font-size:11px;">점수: ${spot.score.toFixed(1)}점</span>
                                  </div>`;
-                let infowindow = new kakao.maps.InfoWindow({ content: iwContent, removable: true });
-                infowindow.open(map, marker);
-                drawnMarkers.push({ marker: marker, infowindow: infowindow });
+                
+                // Leaflet 마커 생성 및 팝업 띄우기
+                let marker = L.marker([spot.lat, spot.lng]).addTo(map)
+                    .bindPopup(iwContent)
+                    .openPopup();
+                
+                drawnMarkers.push(marker);
             });
 
             alert(`분석 완료! 총 ${finalSpots.length}개의 최적지가 표시되었습니다.`);
